@@ -1,4 +1,5 @@
 pub mod credentials;
+pub mod openai_credentials;
 pub mod server;
 
 use std::net::SocketAddr;
