@@ -22,5 +22,7 @@ pub fn default_config() -> PartialConfig {
         credential_proxy_port: Some(19280),
         credential_proxy_bind: Some("192.168.64.1".to_string()),
         credential_proxy_ttl_secs: Some(300),
+        install_codex: Some(false),
+        openai_api_key_command: None,
     }
 }
