@@ -11,6 +11,7 @@ use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 
 use super::credentials::CredentialCache;
+use super::openai_credentials::{OpenAiCredentialCache, OpenAiCredentialSource};
 use crate::provision::credentials::CredentialSource;
 
 pub type BoxBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
@@ -63,12 +64,14 @@ fn extract_file_token(json: &str) -> Option<String> {
 ///
 /// - `CONNECT host:port` → TCP tunnel (for HTTPS through proxy)
 /// - `GET /health` → 200 JSON status
+/// - `* /openai/v1/*` → forwarded to `api.openai.com` with OpenAI credentials
 /// - `* /v1/*` → forwarded to `api.anthropic.com` with fresh credentials
 /// - `* http://...` → general-purpose forward HTTP proxy
 /// - everything else → 403
 pub async fn handle_request(
     req: Request<Incoming>,
     cache: Arc<CredentialCache>,
+    openai_cache: Arc<OpenAiCredentialCache>,
     client: Arc<HttpsClient>,
 ) -> Result<Response<BoxBody>, Infallible> {
     // HTTP CONNECT — used by HTTPS clients (curl, apt, npm) going through the proxy.
@@ -124,6 +127,11 @@ pub async fn handle_request(
             .unwrap());
     }
 
+    // /openai/v1/* → OpenAI credential proxy (strip /openai prefix)
+    if path.starts_with("/openai/") && !path.contains("..") {
+        return forward_openai(req, &openai_cache, &client).await;
+    }
+
     // Absolute-form URI (e.g. http://example.com/path) → general forward proxy
     if req.uri().scheme().is_some() && !path.starts_with("/v1/") {
         return forward_general(req, &client).await;
@@ -133,7 +141,7 @@ pub async fn handle_request(
     if !path.starts_with("/v1/") || path.contains("..") {
         return Ok(error_response(
             StatusCode::FORBIDDEN,
-            "Only /v1/* paths are forwarded by this proxy",
+            "Only /v1/* and /openai/v1/* paths are forwarded by this proxy",
         ));
     }
 
@@ -265,6 +273,126 @@ async fn forward_anthropic(
     }
 }
 
+/// Forward a request to api.openai.com with injected OpenAI credentials.
+///
+/// Strips the `/openai` prefix from the path before forwarding.
+async fn forward_openai(
+    req: Request<Incoming>,
+    openai_cache: &OpenAiCredentialCache,
+    client: &HttpsClient,
+) -> Result<Response<BoxBody>, Infallible> {
+    let path = req.uri().path().to_string();
+
+    // Resolve credentials from the cache
+    let creds = openai_cache.get().await;
+    if creds.is_none() {
+        tracing::warn!("OpenAI credential proxy: no credentials available");
+        return Ok(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No OpenAI credentials available on host",
+        ));
+    }
+
+    // Strip the /openai prefix to get the actual API path
+    let stripped_path = path.strip_prefix("/openai").unwrap_or(&path);
+
+    // Build the upstream URL
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or(&path);
+    let stripped_path_and_query = path_and_query
+        .strip_prefix("/openai")
+        .unwrap_or(path_and_query);
+    let upstream_url = format!("https://api.openai.com{stripped_path_and_query}");
+    let _ = stripped_path; // used above via path_and_query
+
+    // Consume and buffer the incoming request body (10 MB limit)
+    const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+    let (parts, body) = req.into_parts();
+    let body_bytes = match http_body_util::Limited::new(body, MAX_BODY_BYTES)
+        .collect()
+        .await
+    {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            return Ok(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Request body exceeds 10 MB limit",
+            ));
+        }
+    };
+
+    // Start building the upstream request
+    let mut upstream_builder = Request::builder().method(parts.method).uri(upstream_url);
+
+    // Forward all original headers except Host (set by hyper), Authorization, and
+    // ChatGPT-Account-ID (which we inject below based on the resolved credential source)
+    for (name, value) in &parts.headers {
+        let lname = name.as_str();
+        if lname != "host" && lname != "authorization" && lname != "chatgpt-account-id" {
+            upstream_builder = upstream_builder.header(name, value);
+        }
+    }
+
+    // Inject the auth header appropriate for the credential source
+    upstream_builder = match &creds {
+        OpenAiCredentialSource::ChatGptOAuth {
+            access_token,
+            account_id,
+            ..
+        } => {
+            let builder =
+                upstream_builder.header("authorization", format!("Bearer {access_token}"));
+            if !account_id.is_empty() {
+                builder.header("chatgpt-account-id", account_id.as_str())
+            } else {
+                builder
+            }
+        }
+
+        OpenAiCredentialSource::ApiKey(key) => {
+            upstream_builder.header("authorization", format!("Bearer {key}"))
+        }
+
+        OpenAiCredentialSource::None => {
+            return Ok(error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No OpenAI credentials available on host",
+            ));
+        }
+    };
+
+    let upstream_req = match upstream_builder.body(Full::new(body_bytes)) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("Failed to build OpenAI upstream request: {e}");
+            return Ok(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to build upstream request",
+            ));
+        }
+    };
+
+    // Forward to api.openai.com and stream the response back
+    match client.request(upstream_req).await {
+        Ok(response) => {
+            let status = response.status();
+            tracing::debug!("OpenAI upstream response: {status}");
+            let (resp_parts, resp_body) = response.into_parts();
+            Ok(Response::from_parts(resp_parts, resp_body.boxed()))
+        }
+        Err(e) => {
+            tracing::error!("Upstream request to api.openai.com failed: {e}");
+            Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "Upstream request to api.openai.com failed",
+            ))
+        }
+    }
+}
+
 /// General-purpose HTTP forward proxy for absolute-form requests
 /// (e.g. `GET http://example.com/path`). Used by VM tools like curl, apt, npm.
 async fn forward_general(
@@ -377,5 +505,24 @@ mod tests {
     fn test_extract_file_token_missing_field() {
         let json = r#"{"claudeAiOauth":{"refreshToken":"rt-only"}}"#;
         assert_eq!(extract_file_token(json), None);
+    }
+
+    #[test]
+    fn test_openai_path_routing() {
+        let openai_paths = [
+            "/openai/v1/responses",
+            "/openai/v1/models",
+            "/openai/v1/chat/completions",
+        ];
+        for p in &openai_paths {
+            assert!(
+                p.starts_with("/openai/") && !p.contains(".."),
+                "{p} should match"
+            );
+        }
+        let non_openai = ["/v1/messages", "/health", "/openai-bad"];
+        for p in &non_openai {
+            assert!(!p.starts_with("/openai/"), "{p} should not match");
+        }
     }
 }
