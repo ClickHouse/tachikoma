@@ -126,7 +126,7 @@ pub async fn provision_vm(
         // so tools like curl, apt, and npm can reach the internet even when
         // the macOS Application Firewall blocks direct VM traffic.
         let profile = format!(
-            "export ANTHROPIC_BASE_URL='{proxy_url}'\nexport ANTHROPIC_API_KEY='tachikoma-proxy'\nexport HTTP_PROXY='{proxy_url}'\nexport HTTPS_PROXY='{proxy_url}'\nexport http_proxy='{proxy_url}'\nexport https_proxy='{proxy_url}'\nexport NO_PROXY='localhost,127.0.0.1'\nexport no_proxy='localhost,127.0.0.1'\n"
+            "export ANTHROPIC_BASE_URL='{proxy_url}'\nexport ANTHROPIC_API_KEY='tachikoma-proxy'\nexport OPENAI_BASE_URL='{proxy_url}/openai/v1'\nexport CODEX_API_KEY='tachikoma-proxy'\nexport HTTP_PROXY='{proxy_url}'\nexport HTTPS_PROXY='{proxy_url}'\nexport http_proxy='{proxy_url}'\nexport https_proxy='{proxy_url}'\nexport NO_PROXY='localhost,127.0.0.1'\nexport no_proxy='localhost,127.0.0.1'\n"
         );
         inject_profile_line(tart, vm_name, &profile)
             .await
@@ -163,6 +163,12 @@ pub async fn provision_vm(
     install_claude(tart, vm_name).await?;
     on_status("Linking host configuration...");
     link_host_claude_config(tart, vm_name, repo_root, config).await;
+
+    // 7b. Install Codex if enabled
+    if config.install_codex {
+        on_status("Installing Codex CLI...");
+        install_codex(tart, vm_name, config).await?;
+    }
 
     // 8. Run profile scripts
     on_status("Running provisioning scripts...");
@@ -346,6 +352,68 @@ with open(p, 'w') as f: json.dump(d, f)
     )
     .await
     .ok();
+
+    Ok(())
+}
+
+/// Install Codex CLI in the VM (requires Node.js).
+pub(crate) async fn install_codex(
+    tart: &dyn TartRunner,
+    vm_name: &str,
+    config: &Config,
+) -> Result<()> {
+    // Install Node.js 22.x
+    tart_exec(
+        tart,
+        vm_name,
+        "source ~/.profile 2>/dev/null; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo -E apt-get install -y nodejs",
+    )
+    .await
+    .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Node.js: {e}")))?;
+
+    // Install Codex CLI via npm
+    tart_exec(
+        tart,
+        vm_name,
+        "source ~/.profile 2>/dev/null; npm install -g @openai/codex",
+    )
+    .await
+    .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Codex: {e}")))?;
+
+    // Verify installation (log result, don't fail)
+    match tart_exec(
+        tart,
+        vm_name,
+        "source ~/.profile 2>/dev/null; codex --version",
+    )
+    .await
+    {
+        Ok(version) => tracing::info!("Codex installed: {}", version.trim()),
+        Err(e) => tracing::warn!("Codex install verification failed: {e}"),
+    }
+
+    // If credential_proxy is enabled, write ~/.codex/config.toml so Codex
+    // routes requests through the tachikoma proxy instead of api.openai.com.
+    if config.credential_proxy {
+        let proxy_url = format!(
+            "http://{}:{}",
+            config.credential_proxy_bind, config.credential_proxy_port
+        );
+        let codex_config = format!(
+            "model_provider = \"tachikoma\"\n\n[model_providers.tachikoma]\nname = \"Tachikoma Proxy\"\nbase_url = \"{proxy_url}/openai/v1\"\nenv_key = \"CODEX_API_KEY\"\n"
+        );
+        let encoded = b64(&codex_config);
+        tart_exec(
+            tart,
+            vm_name,
+            &format!("mkdir -p ~/.codex && echo {encoded} | base64 -d > ~/.codex/config.toml"),
+        )
+        .await
+        .map_err(|e| {
+            crate::TachikomaError::Provision(format!("Failed to write Codex config: {e}"))
+        })?;
+        tracing::info!("Wrote ~/.codex/config.toml pointing to tachikoma proxy");
+    }
 
     Ok(())
 }
