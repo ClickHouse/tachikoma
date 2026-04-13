@@ -375,7 +375,7 @@ pub(crate) async fn install_codex(
     tart_exec(
         tart,
         vm_name,
-        "source ~/.profile 2>/dev/null; npm install -g @openai/codex",
+        "source ~/.profile 2>/dev/null; sudo -E npm install -g @openai/codex",
     )
     .await
     .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Codex: {e}")))?;
