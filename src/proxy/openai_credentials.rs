@@ -1,4 +1,8 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use base64::Engine;
+use tokio::sync::RwLock;
 
 /// OpenAI credential source, resolved from auth.json or environment.
 #[derive(Debug, Clone, PartialEq)]
@@ -300,6 +304,114 @@ pub fn write_refreshed_tokens(access_token: &str, refresh_token: &str) -> Result
     Ok(())
 }
 
+// ─── Credential cache ────────────────────────────────────────────────────────
+
+struct OpenAiCacheEntry {
+    credentials: OpenAiCredentialSource,
+    fetched_at: Instant,
+}
+
+/// Thread-safe, TTL-aware cache for OpenAI credentials.
+///
+/// On the fast path (read lock), returns cached credentials if:
+/// - The TTL has not expired, AND
+/// - For `ChatGptOAuth`, the access_token JWT is not expired.
+///
+/// On the slow path (write lock), performs a double-check, then:
+/// - For `ChatGptOAuth`: attempts token refresh; falls back to full waterfall on failure.
+/// - Otherwise: runs the full waterfall.
+pub struct OpenAiCredentialCache {
+    openai_api_key_command: Option<String>,
+    ttl: Duration,
+    inner: Arc<RwLock<Option<OpenAiCacheEntry>>>,
+}
+
+impl OpenAiCredentialCache {
+    pub fn new(openai_api_key_command: Option<String>, ttl: Duration) -> Self {
+        Self {
+            openai_api_key_command,
+            ttl,
+            inner: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Returns `true` if `creds` is a `ChatGptOAuth` whose access_token is expired.
+    fn is_jwt_expired(creds: &OpenAiCredentialSource) -> bool {
+        match creds {
+            OpenAiCredentialSource::ChatGptOAuth { access_token, .. } => {
+                is_token_expired(access_token)
+            }
+            _ => false,
+        }
+    }
+
+    /// Get credentials, using the cache when possible.
+    pub async fn get(&self) -> OpenAiCredentialSource {
+        // Fast path: read lock
+        {
+            let guard = self.inner.read().await;
+            if let Some(entry) = guard.as_ref() {
+                let ttl_valid = entry.fetched_at.elapsed() < self.ttl;
+                let jwt_ok = !Self::is_jwt_expired(&entry.credentials);
+                if ttl_valid && jwt_ok {
+                    return entry.credentials.clone();
+                }
+            }
+        }
+
+        // Slow path: write lock with double-check
+        let mut guard = self.inner.write().await;
+
+        // Double-check after acquiring write lock
+        if let Some(entry) = guard.as_ref() {
+            let ttl_valid = entry.fetched_at.elapsed() < self.ttl;
+            let jwt_ok = !Self::is_jwt_expired(&entry.credentials);
+            if ttl_valid && jwt_ok {
+                return entry.credentials.clone();
+            }
+        }
+
+        // Attempt token refresh for ChatGptOAuth if we have a stale entry
+        if let Some(entry) = guard.as_ref()
+            && let OpenAiCredentialSource::ChatGptOAuth {
+                refresh_token,
+                account_id,
+                ..
+            } = &entry.credentials
+        {
+            let refresh_token = refresh_token.clone();
+            let account_id = account_id.clone();
+            match refresh_chatgpt_token(&refresh_token).await {
+                Ok((new_access, new_refresh)) => {
+                    // Best-effort write back to disk; ignore errors
+                    let _ = write_refreshed_tokens(&new_access, &new_refresh);
+                    let refreshed = OpenAiCredentialSource::ChatGptOAuth {
+                        access_token: new_access,
+                        refresh_token: new_refresh,
+                        account_id,
+                    };
+                    *guard = Some(OpenAiCacheEntry {
+                        credentials: refreshed.clone(),
+                        fetched_at: Instant::now(),
+                    });
+                    return refreshed;
+                }
+                Err(e) => {
+                    tracing::warn!("OpenAI token refresh failed, falling back to waterfall: {e}");
+                }
+            }
+        }
+
+        // Full waterfall
+        let creds = resolve_openai_credentials(self.openai_api_key_command.as_deref()).await;
+        *guard = Some(OpenAiCacheEntry {
+            credentials: creds.clone(),
+            fetched_at: Instant::now(),
+        });
+        creds
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +581,15 @@ mod tests {
         assert_eq!(tokens.access_token.as_deref(), Some("new_access"));
         assert_eq!(tokens.refresh_token.as_deref(), Some("new_refresh"));
         assert_eq!(tokens.last_refresh.as_deref(), Some(now));
+    }
+
+    // ─── OpenAiCredentialCache ────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_openai_cache_returns_consistent() {
+        let cache = OpenAiCredentialCache::new(None, Duration::from_secs(300));
+        let first = cache.get().await;
+        let second = cache.get().await;
+        assert_eq!(first.label(), second.label());
     }
 }
