@@ -24,6 +24,7 @@ pub async fn build(
     base_image: &str,
     output_name: &str,
     force: bool,
+    with_codex: bool,
     tart: &dyn TartRunner,
     ssh: &dyn SshClient,
     on_status: &dyn Fn(&str),
@@ -79,6 +80,20 @@ pub async fn build(
         return Err(e);
     }
 
+    // Optionally install Codex too
+    if with_codex {
+        on_status("Installing Codex CLI in builder VM...");
+        // We pass a synthesized minimal Config with credential_proxy=false so
+        // install_codex does NOT write ~/.codex/config.toml — that config is
+        // per-VM (depends on proxy bind/port) and should be written at spawn
+        // time, not into the image.
+        let cfg = synthesize_image_build_config();
+        if let Err(e) = crate::provision::install_codex(tart, BUILDER_VM, &cfg).await {
+            cleanup(tart, BUILDER_VM, output_name, force).await;
+            return Err(e);
+        }
+    }
+
     // Stop the builder cleanly before cloning
     on_status("Stopping builder VM...");
     if let Err(e) = tart.stop(BUILDER_VM).await {
@@ -122,6 +137,16 @@ async fn cleanup(tart: &dyn TartRunner, builder: &str, golden: &str, force: bool
     if force {
         tart.delete(golden).await.ok();
     }
+}
+
+/// Minimal Config used during image build. We only need credential_proxy=false
+/// so install_codex skips writing the per-VM ~/.codex/config.toml.
+fn synthesize_image_build_config() -> crate::config::Config {
+    crate::config::Config::from_partial(crate::config::PartialConfig {
+        credential_proxy: Some(false),
+        ..Default::default()
+    })
+    .expect("default config should be valid")
 }
 
 #[cfg(test)]
@@ -171,7 +196,16 @@ mod tests {
         let mut ssh = MockSshClient::new();
         ssh.expect_check_port_open().returning(|_| Ok(true));
 
-        let result = build("ubuntu", DEFAULT_GOLDEN_IMAGE, false, &tart, &ssh, &|_| {}).await;
+        let result = build(
+            "ubuntu",
+            DEFAULT_GOLDEN_IMAGE,
+            false,
+            false,
+            &tart,
+            &ssh,
+            &|_| {},
+        )
+        .await;
         assert!(result.is_ok(), "build failed: {result:?}");
     }
 
@@ -182,7 +216,16 @@ mod tests {
             .returning(|| Ok(vec![vm_info(DEFAULT_GOLDEN_IMAGE)]));
 
         let ssh = MockSshClient::new();
-        let result = build("ubuntu", DEFAULT_GOLDEN_IMAGE, false, &tart, &ssh, &|_| {}).await;
+        let result = build(
+            "ubuntu",
+            DEFAULT_GOLDEN_IMAGE,
+            false,
+            false,
+            &tart,
+            &ssh,
+            &|_| {},
+        )
+        .await;
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
         assert!(
@@ -225,8 +268,63 @@ mod tests {
         let mut ssh = MockSshClient::new();
         ssh.expect_check_port_open().returning(|_| Ok(true));
 
-        let result = build("ubuntu", DEFAULT_GOLDEN_IMAGE, true, &tart, &ssh, &|_| {}).await;
+        let result = build(
+            "ubuntu",
+            DEFAULT_GOLDEN_IMAGE,
+            true,
+            false,
+            &tart,
+            &ssh,
+            &|_| {},
+        )
+        .await;
         assert!(result.is_ok(), "build with --force failed: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn test_build_with_codex_runs_codex_install() {
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 64, 10));
+        let cmds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+        let cmds_clone = Arc::clone(&cmds);
+
+        let mut tart = MockTartRunner::new();
+        tart.expect_list().returning(|| Ok(vec![]));
+        tart.expect_clone_vm().returning(|_, _| Ok(()));
+        tart.expect_run().returning(|_, _| Ok(()));
+        tart.expect_ip_wait().returning(move |_, _| Ok(Some(ip)));
+        tart.expect_exec().returning(move |_, args| {
+            if let Some(cmd) = args.get(2) {
+                cmds_clone.lock().unwrap().push(cmd.clone());
+            }
+            Ok(ExecOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 0,
+            })
+        });
+        tart.expect_stop().returning(|_| Ok(()));
+        tart.expect_delete().returning(|_| Ok(()));
+
+        let mut ssh = MockSshClient::new();
+        ssh.expect_check_port_open().returning(|_| Ok(true));
+
+        let result = build(
+            "ubuntu",
+            DEFAULT_GOLDEN_IMAGE,
+            false,
+            true,
+            &tart,
+            &ssh,
+            &|_| {},
+        )
+        .await;
+        assert!(result.is_ok(), "build with --with-codex failed: {result:?}");
+
+        let recorded = cmds.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|c| c.contains("@openai/codex")),
+            "expected codex install command, recorded: {recorded:?}"
+        );
     }
 
     #[tokio::test]

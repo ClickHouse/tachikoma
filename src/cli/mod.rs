@@ -182,6 +182,9 @@ pub enum ImageAction {
         /// Overwrite existing golden image
         #[arg(long)]
         force: bool,
+        /// Also install Codex CLI (and Node.js) in the golden image
+        #[arg(long)]
+        with_codex: bool,
     },
     /// Push golden image to registry
     Push {
