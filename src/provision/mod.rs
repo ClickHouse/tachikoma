@@ -299,6 +299,22 @@ async fn mount_and_configure_git(tart: &dyn TartRunner, vm_name: &str, branch: &
 
 /// Install Claude Code in the VM and replicate host settings.
 pub(crate) async fn install_claude(tart: &dyn TartRunner, vm_name: &str) -> Result<()> {
+    // Skip install if Claude is already present (e.g. from a golden image).
+    if let Ok(out) = tart_exec(
+        tart,
+        vm_name,
+        "command -v ~/.local/bin/claude || command -v claude || true",
+    )
+    .await
+        && !out.trim().is_empty()
+    {
+        tracing::info!(
+            "Claude already installed at {}, skipping install",
+            out.trim()
+        );
+        return Ok(());
+    }
+
     // Source ~/.profile first so HTTP_PROXY/HTTPS_PROXY are available
     // (tart exec doesn't run a login shell, so env vars from provisioning
     // steps aren't visible unless we explicitly source the profile).
@@ -362,38 +378,53 @@ pub(crate) async fn install_codex(
     vm_name: &str,
     config: &Config,
 ) -> Result<()> {
-    // Install Node.js 22.x
-    tart_exec(
-        tart,
-        vm_name,
-        "source ~/.profile 2>/dev/null; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo -E apt-get install -y nodejs",
-    )
-    .await
-    .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Node.js: {e}")))?;
+    // Skip install if Codex is already present (e.g. from a golden image).
+    // Still write the per-VM ~/.codex/config.toml below if credential_proxy is on.
+    let already_installed =
+        if let Ok(out) = tart_exec(tart, vm_name, "command -v codex || true").await {
+            !out.trim().is_empty()
+        } else {
+            false
+        };
 
-    // Install Codex CLI via npm
-    tart_exec(
-        tart,
-        vm_name,
-        "source ~/.profile 2>/dev/null; sudo -E npm install -g @openai/codex",
-    )
-    .await
-    .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Codex: {e}")))?;
+    if already_installed {
+        tracing::info!("Codex already installed, skipping install");
+    } else {
+        // Install Node.js 22.x
+        tart_exec(
+            tart,
+            vm_name,
+            "source ~/.profile 2>/dev/null; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo -E apt-get install -y nodejs",
+        )
+        .await
+        .map_err(|e| {
+            crate::TachikomaError::Provision(format!("Failed to install Node.js: {e}"))
+        })?;
 
-    // Verify installation (log result, don't fail)
-    match tart_exec(
-        tart,
-        vm_name,
-        "source ~/.profile 2>/dev/null; codex --version",
-    )
-    .await
-    {
-        Ok(version) => tracing::info!("Codex installed: {}", version.trim()),
-        Err(e) => tracing::warn!("Codex install verification failed: {e}"),
+        // Install Codex CLI via npm
+        tart_exec(
+            tart,
+            vm_name,
+            "source ~/.profile 2>/dev/null; sudo -E npm install -g @openai/codex",
+        )
+        .await
+        .map_err(|e| crate::TachikomaError::Provision(format!("Failed to install Codex: {e}")))?;
+
+        // Verify installation (log result, don't fail)
+        match tart_exec(
+            tart,
+            vm_name,
+            "source ~/.profile 2>/dev/null; codex --version",
+        )
+        .await
+        {
+            Ok(version) => tracing::info!("Codex installed: {}", version.trim()),
+            Err(e) => tracing::warn!("Codex install verification failed: {e}"),
+        }
     }
 
-    // If credential_proxy is enabled, write ~/.codex/config.toml so Codex
-    // routes requests through the tachikoma proxy instead of api.openai.com.
+    // Always write the per-VM config even when the binary was pre-installed,
+    // because the proxy URL is per-VM (bind address + port).
     if config.credential_proxy {
         let proxy_url = format!(
             "http://{}:{}",
@@ -697,7 +728,11 @@ async fn inject_ssh_key(tart: &dyn TartRunner, vm_name: &str, user: &str) -> Res
 }
 
 /// Inject a line into ~/.profile using base64 encoding to avoid shell escaping issues.
-async fn inject_profile_line(tart: &dyn TartRunner, vm_name: &str, line: &str) -> Result<()> {
+pub(crate) async fn inject_profile_line(
+    tart: &dyn TartRunner,
+    vm_name: &str,
+    line: &str,
+) -> Result<()> {
     let encoded = b64(line);
     tart_exec(
         tart,
@@ -1380,5 +1415,91 @@ mod tests {
         // Must still cd into code directory
         let has_cd = cmds.iter().any(|c| c.contains("cd /mnt/tachikoma/code"));
         assert!(has_cd, "should still cd into code directory in ~/.profile");
+    }
+
+    #[tokio::test]
+    async fn test_install_claude_skips_when_already_present() {
+        use std::sync::{Arc, Mutex};
+        let cmds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+        let cmds_clone = Arc::clone(&cmds);
+
+        let mut tart = crate::tart::MockTartRunner::new();
+        tart.expect_exec().returning(move |_, args| {
+            let cmd = args.get(2).cloned().unwrap_or_default();
+            cmds_clone.lock().unwrap().push(cmd.clone());
+            // The probe command — return a non-empty stdout so install is skipped.
+            if cmd.contains("command -v") {
+                Ok(crate::tart::types::ExecOutput {
+                    stdout: "/home/admin/.local/bin/claude\n".to_string(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                })
+            } else {
+                Ok(crate::tart::types::ExecOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                })
+            }
+        });
+
+        install_claude(&tart, "test-vm").await.unwrap();
+
+        let recorded = cmds.lock().unwrap().clone();
+        // Should NOT have run the curl install
+        assert!(
+            !recorded
+                .iter()
+                .any(|c| c.contains("curl") && c.contains("claude.ai/install.sh")),
+            "expected install to be skipped, recorded: {recorded:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_install_codex_skips_install_but_writes_config_when_present() {
+        use std::sync::{Arc, Mutex};
+        let cmds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+        let cmds_clone = Arc::clone(&cmds);
+
+        let mut tart = crate::tart::MockTartRunner::new();
+        tart.expect_exec().returning(move |_, args| {
+            let cmd = args.get(2).cloned().unwrap_or_default();
+            cmds_clone.lock().unwrap().push(cmd.clone());
+            if cmd.contains("command -v codex") {
+                Ok(crate::tart::types::ExecOutput {
+                    stdout: "/usr/local/bin/codex\n".to_string(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                })
+            } else {
+                Ok(crate::tart::types::ExecOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                })
+            }
+        });
+
+        let config = crate::config::Config::from_partial(crate::config::PartialConfig {
+            credential_proxy: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+        install_codex(&tart, "test-vm", &config).await.unwrap();
+
+        let recorded = cmds.lock().unwrap().clone();
+        // Should NOT have run the npm install
+        assert!(
+            !recorded
+                .iter()
+                .any(|c| c.contains("npm install -g @openai/codex")),
+            "expected npm install to be skipped, recorded: {recorded:?}"
+        );
+        // SHOULD have written the config
+        assert!(
+            recorded.iter().any(|c| c.contains("~/.codex/config.toml")),
+            "expected codex config write, recorded: {recorded:?}"
+        );
     }
 }
