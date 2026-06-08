@@ -1,21 +1,37 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 pub struct PartialConfig {
+    /// Base Tart image to clone for new VMs (default: "ubuntu")
     pub base_image: Option<String>,
+    /// Number of vCPUs for the VM (default: 4)
     pub vm_cpus: Option<u32>,
+    /// RAM in MB for the VM (default: 8192)
     pub vm_memory: Option<u32>,
+    /// Display mode for the VM (default: "none" = headless)
     pub vm_display: Option<String>,
+    /// SSH username inside the VM (default: "admin")
     pub ssh_user: Option<String>,
+    /// SSH port inside the VM (default: 22)
     pub ssh_port: Option<u16>,
+    /// Directory for linked worktrees (default: parent of repo)
+    #[schemars(with = "Option<String>")]
     pub worktree_dir: Option<PathBuf>,
+    /// Extra scripts to run after provisioning the VM
     pub provision_scripts: Option<Vec<String>>,
+    /// Extra flags passed to `claude` when launching in the VM
     pub claude_flags: Option<Vec<String>>,
+    /// Maximum seconds to wait for the VM to boot (default: 120)
     pub boot_timeout_secs: Option<u64>,
+    /// Auto-prune VMs older than this many days (default: 30)
     pub prune_after_days: Option<u64>,
+    /// Shell command whose stdout is a Claude OAuth token
     pub credential_command: Option<String>,
+    /// Shell command whose stdout is an Anthropic API key
     pub api_key_command: Option<String>,
+    /// Sync host gh CLI auth token into the VM (default: false)
     pub sync_gh_auth: Option<bool>,
     /// Which ~/.claude subdirectories to share into VMs (default: rules, agents, plugins, skills)
     pub share_claude_dirs: Option<Vec<String>>,
@@ -33,6 +49,8 @@ pub struct PartialConfig {
     pub install_codex: Option<bool>,
     /// Shell command whose stdout is an OpenAI API key for Codex
     pub openai_api_key_command: Option<String>,
+    /// Auto-destroy VMs that haven't been used in this many hours (default: disabled)
+    pub auto_destroy_after_hours: Option<u64>,
 }
 
 impl PartialConfig {
@@ -62,6 +80,9 @@ impl PartialConfig {
                 .or(self.credential_proxy_ttl_secs),
             install_codex: other.install_codex.or(self.install_codex),
             openai_api_key_command: other.openai_api_key_command.or(self.openai_api_key_command),
+            auto_destroy_after_hours: other
+                .auto_destroy_after_hours
+                .or(self.auto_destroy_after_hours),
         }
     }
 }
@@ -99,6 +120,8 @@ pub struct Config {
     pub install_codex: bool,
     /// Shell command whose stdout is an OpenAI API key for Codex
     pub openai_api_key_command: Option<String>,
+    /// Auto-destroy VMs that haven't been used in this many hours (None = disabled)
+    pub auto_destroy_after_hours: Option<u64>,
 }
 
 impl Config {
@@ -165,6 +188,7 @@ impl Config {
             credential_proxy_ttl_secs: p.credential_proxy_ttl_secs.unwrap_or(300),
             install_codex: p.install_codex.unwrap_or(false),
             openai_api_key_command: p.openai_api_key_command,
+            auto_destroy_after_hours: p.auto_destroy_after_hours,
         })
     }
 }
@@ -235,6 +259,7 @@ mod tests {
         assert_eq!(config.credential_proxy_ttl_secs, 300);
         assert!(!config.install_codex);
         assert!(config.openai_api_key_command.is_none());
+        assert!(config.auto_destroy_after_hours.is_none());
     }
 
     #[test]
@@ -281,6 +306,7 @@ mod tests {
         assert_eq!(defaults.credential_proxy_ttl_secs.unwrap(), 300);
         assert!(!defaults.install_codex.unwrap());
         assert!(defaults.openai_api_key_command.is_none());
+        assert!(defaults.auto_destroy_after_hours.is_none());
     }
 
     #[test]
@@ -308,6 +334,7 @@ mod tests {
             credential_proxy_ttl_secs: Some(60),
             install_codex: Some(true),
             openai_api_key_command: Some("echo openai-key".to_string()),
+            auto_destroy_after_hours: Some(72),
         };
         let toml_str = toml::to_string(&original).unwrap();
         let deserialized: PartialConfig = toml::from_str(&toml_str).unwrap();
@@ -337,6 +364,10 @@ mod tests {
         assert_eq!(
             deserialized.openai_api_key_command,
             original.openai_api_key_command
+        );
+        assert_eq!(
+            deserialized.auto_destroy_after_hours,
+            original.auto_destroy_after_hours
         );
     }
 

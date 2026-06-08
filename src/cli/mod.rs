@@ -117,6 +117,9 @@ pub enum Command {
         /// Open config in editor
         #[arg(long)]
         edit: bool,
+        /// Print JSON Schema for .tachikoma.toml (for editor autocomplete)
+        #[arg(long)]
+        schema: bool,
     },
     /// Manage SSH config entries
     Ssh {
@@ -128,6 +131,15 @@ pub enum Command {
     Completions {
         /// Shell to generate completions for
         shell: clap_complete::Shell,
+    },
+    /// Show per-VM and aggregate metrics
+    Stats {
+        /// Limit output to a specific VM
+        #[arg(long)]
+        vm: Option<String>,
+        /// Number of recent audit-log days to aggregate (default: 7)
+        #[arg(long, default_value = "7")]
+        days: u64,
     },
     /// Start MCP server (stdio JSON-RPC)
     Mcp,

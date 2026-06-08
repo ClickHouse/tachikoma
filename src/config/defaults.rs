@@ -24,5 +24,6 @@ pub fn default_config() -> PartialConfig {
         credential_proxy_ttl_secs: Some(300),
         install_codex: Some(false),
         openai_api_key_command: None,
+        auto_destroy_after_hours: None,
     }
 }
