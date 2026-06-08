@@ -29,6 +29,10 @@ pub struct PartialConfig {
     pub credential_proxy_bind: Option<String>,
     /// Credential cache TTL in seconds (default: 300)
     pub credential_proxy_ttl_secs: Option<u64>,
+    /// Install Codex CLI in the VM (default: false)
+    pub install_codex: Option<bool>,
+    /// Shell command whose stdout is an OpenAI API key for Codex
+    pub openai_api_key_command: Option<String>,
 }
 
 impl PartialConfig {
@@ -56,6 +60,8 @@ impl PartialConfig {
             credential_proxy_ttl_secs: other
                 .credential_proxy_ttl_secs
                 .or(self.credential_proxy_ttl_secs),
+            install_codex: other.install_codex.or(self.install_codex),
+            openai_api_key_command: other.openai_api_key_command.or(self.openai_api_key_command),
         }
     }
 }
@@ -89,6 +95,10 @@ pub struct Config {
     pub credential_proxy_bind: String,
     /// Credential cache TTL in seconds (default: 300)
     pub credential_proxy_ttl_secs: u64,
+    /// Install Codex CLI in the VM (default: false)
+    pub install_codex: bool,
+    /// Shell command whose stdout is an OpenAI API key for Codex
+    pub openai_api_key_command: Option<String>,
 }
 
 impl Config {
@@ -153,6 +163,8 @@ impl Config {
                 bind
             },
             credential_proxy_ttl_secs: p.credential_proxy_ttl_secs.unwrap_or(300),
+            install_codex: p.install_codex.unwrap_or(false),
+            openai_api_key_command: p.openai_api_key_command,
         })
     }
 }
@@ -221,6 +233,8 @@ mod tests {
         assert_eq!(config.credential_proxy_port, 19280);
         assert_eq!(config.credential_proxy_bind, "192.168.64.1");
         assert_eq!(config.credential_proxy_ttl_secs, 300);
+        assert!(!config.install_codex);
+        assert!(config.openai_api_key_command.is_none());
     }
 
     #[test]
@@ -265,6 +279,8 @@ mod tests {
             "192.168.64.1"
         );
         assert_eq!(defaults.credential_proxy_ttl_secs.unwrap(), 300);
+        assert!(!defaults.install_codex.unwrap());
+        assert!(defaults.openai_api_key_command.is_none());
     }
 
     #[test]
@@ -290,6 +306,8 @@ mod tests {
             credential_proxy_port: Some(9000),
             credential_proxy_bind: Some("0.0.0.0".to_string()),
             credential_proxy_ttl_secs: Some(60),
+            install_codex: Some(true),
+            openai_api_key_command: Some("echo openai-key".to_string()),
         };
         let toml_str = toml::to_string(&original).unwrap();
         let deserialized: PartialConfig = toml::from_str(&toml_str).unwrap();
@@ -314,6 +332,11 @@ mod tests {
         assert_eq!(
             deserialized.credential_proxy_ttl_secs,
             original.credential_proxy_ttl_secs
+        );
+        assert_eq!(deserialized.install_codex, original.install_codex);
+        assert_eq!(
+            deserialized.openai_api_key_command,
+            original.openai_api_key_command
         );
     }
 
@@ -425,5 +448,47 @@ mod tests {
             ..Default::default()
         });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_codex_config_defaults() {
+        let config = Config::from_partial(PartialConfig::default()).unwrap();
+        assert!(
+            !config.install_codex,
+            "install_codex should default to false"
+        );
+        assert!(
+            config.openai_api_key_command.is_none(),
+            "openai_api_key_command should default to None"
+        );
+    }
+
+    #[test]
+    fn test_codex_config_overrides() {
+        let config = Config::from_partial(PartialConfig {
+            install_codex: Some(true),
+            openai_api_key_command: Some("op read openai-key".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(config.install_codex);
+        assert_eq!(config.openai_api_key_command.unwrap(), "op read openai-key");
+    }
+
+    #[test]
+    fn test_codex_merge_later_wins() {
+        let base = PartialConfig {
+            install_codex: Some(false),
+            openai_api_key_command: Some("old-cmd".to_string()),
+            ..Default::default()
+        };
+        let override_cfg = PartialConfig {
+            install_codex: Some(true),
+            openai_api_key_command: Some("new-cmd".to_string()),
+            ..Default::default()
+        };
+        let merged = base.merge(override_cfg);
+        assert_eq!(merged.install_codex, Some(true));
+        assert_eq!(merged.openai_api_key_command.as_deref(), Some("new-cmd"));
     }
 }

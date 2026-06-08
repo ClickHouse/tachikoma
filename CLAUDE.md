@@ -78,6 +78,16 @@ VM (Linux)                          HOST (macOS)
 - **TTL cache**: credentials resolved once, refreshed after `credential_proxy_ttl_secs` (default 300 s).
 - **`GET /health`**: returns `{"status":"ok","proxy":"tachikoma"}` for diagnostics.
 
+### Codex Support
+
+When `install_codex = true`, the VM gets Node.js + Codex CLI during provisioning. The proxy serves OpenAI API requests at `/openai/v1/*`, stripping the prefix and forwarding to `api.openai.com/v1/*` with credentials resolved from the host:
+
+1. `~/.codex/auth.json` (ChatGPT OAuth — JWT with automatic refresh)
+2. `OPENAI_API_KEY` env var
+3. `openai_api_key_command` config
+
+The VM receives `OPENAI_BASE_URL=http://{proxy}/openai/v1` and `CODEX_API_KEY=tachikoma-proxy` (placeholder). No real OpenAI credentials enter the VM.
+
 ### Key Design Constraints
 
 - **`.git` is writable in the VM** — Claude has full git access inside the VM (commit, push, branch, worktree). `tachikoma pr` remains available as a convenience from the host side.
@@ -115,7 +125,13 @@ VM (Linux)                          HOST (macOS)
 | `credential_proxy_port` | u16 | `19280` | Port the credential proxy listens on. |
 | `credential_proxy_bind` | string | `"192.168.64.1"` | Address to bind (Tart vmnet bridge). Use `"0.0.0.0"` only for testing. |
 | `credential_proxy_ttl_secs` | u64 | `300` | How long to cache resolved credentials before re-running the waterfall. |
+| `install_codex` | bool | `false` | Install Codex CLI in VM during provisioning |
+| `openai_api_key_command` | string | — | Shell command whose stdout is an OpenAI API key |
 
 ### Credential Waterfall (first match wins)
 
 macOS Keychain → `CLAUDE_CODE_OAUTH_TOKEN` env → `credential_command` config → `~/.claude/.credentials.json` → `ANTHROPIC_API_KEY` env → `api_key_command` config → proxy env vars (Bedrock/Vertex).
+
+#### OpenAI Credential Waterfall
+
+`~/.codex/auth.json` (ChatGPT OAuth) → `OPENAI_API_KEY` env → `openai_api_key_command` config.

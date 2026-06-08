@@ -1,4 +1,5 @@
 pub mod credentials;
+pub mod openai_credentials;
 pub mod server;
 
 use std::net::SocketAddr;
@@ -9,6 +10,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 
 use credentials::CredentialCache;
+use openai_credentials::OpenAiCredentialCache;
 
 /// Configuration for the credential proxy server.
 pub struct ProxyConfig {
@@ -22,6 +24,8 @@ pub struct ProxyConfig {
     pub credential_command: Option<String>,
     /// Optional shell command to resolve API key
     pub api_key_command: Option<String>,
+    /// Optional shell command to resolve OpenAI API key
+    pub openai_api_key_command: Option<String>,
 }
 
 /// Start the credential proxy, accepting connections indefinitely.
@@ -32,6 +36,11 @@ pub async fn start_proxy(config: ProxyConfig) -> crate::Result<()> {
     let cache = Arc::new(CredentialCache::new(
         config.credential_command,
         config.api_key_command,
+        std::time::Duration::from_secs(config.ttl_secs),
+    ));
+
+    let openai_cache = Arc::new(OpenAiCredentialCache::new(
+        config.openai_api_key_command,
         std::time::Duration::from_secs(config.ttl_secs),
     ));
 
@@ -65,14 +74,16 @@ pub async fn start_proxy(config: ProxyConfig) -> crate::Result<()> {
         tracing::debug!("Proxy: connection from {peer}");
 
         let cache = Arc::clone(&cache);
+        let openai_cache = Arc::clone(&openai_cache);
         let client = Arc::clone(&client);
 
         tokio::spawn(async move {
             let io = TokioIo::new(stream);
             let svc = service_fn(move |req| {
                 let cache = Arc::clone(&cache);
+                let openai_cache = Arc::clone(&openai_cache);
                 let client = Arc::clone(&client);
-                server::handle_request(req, cache, client)
+                server::handle_request(req, cache, openai_cache, client)
             });
 
             let conn = http1::Builder::new()

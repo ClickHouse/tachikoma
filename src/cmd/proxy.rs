@@ -121,6 +121,7 @@ async fn start_with_config(
         ttl_secs: config.credential_proxy_ttl_secs,
         credential_command: config.credential_command.clone(),
         api_key_command: config.api_key_command.clone(),
+        openai_api_key_command: config.openai_api_key_command.clone(),
     };
 
     crate::proxy::start_proxy(proxy_config).await
