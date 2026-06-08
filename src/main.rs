@@ -1,6 +1,6 @@
 use clap::{CommandFactory, Parser};
 use indicatif::{ProgressBar, ProgressStyle};
-use tachikoma::cli::output::{OutputMode, print_error, print_success};
+use tachikoma::cli::output::{print_error, print_success, OutputMode};
 use tachikoma::cli::{Cli, Command, ImageAction, SshAction};
 use tachikoma::config::{ConfigLoader, FileConfigLoader};
 use tachikoma::ssh::RealSshClient;
@@ -254,6 +254,7 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
                     with_codex,
                     &tart,
                     &ssh,
+                    &config,
                     &|msg: &str| spinner.set_message(msg.to_owned()),
                 )
                 .await;

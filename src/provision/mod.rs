@@ -728,7 +728,11 @@ async fn inject_ssh_key(tart: &dyn TartRunner, vm_name: &str, user: &str) -> Res
 }
 
 /// Inject a line into ~/.profile using base64 encoding to avoid shell escaping issues.
-async fn inject_profile_line(tart: &dyn TartRunner, vm_name: &str, line: &str) -> Result<()> {
+pub(crate) async fn inject_profile_line(
+    tart: &dyn TartRunner,
+    vm_name: &str,
+    line: &str,
+) -> Result<()> {
     let encoded = b64(line);
     tart_exec(
         tart,

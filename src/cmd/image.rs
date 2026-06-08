@@ -1,7 +1,7 @@
-use crate::Result;
 use crate::ssh::SshClient;
 use crate::tart::{RunOpts, TartRunner};
-use crate::vm::boot::{BootConfig, wait_for_boot};
+use crate::vm::boot::{wait_for_boot, BootConfig};
+use crate::Result;
 
 pub const DEFAULT_GOLDEN_IMAGE: &str = "tachikoma-golden";
 const BUILDER_VM: &str = "tachikoma-builder";
@@ -20,6 +20,7 @@ pub async fn list(tart: &dyn TartRunner) -> Result<Vec<String>> {
 /// Build a golden image: clone base → boot headless → install Claude → stop → clone to output.
 ///
 /// The builder VM (`tachikoma-builder`) is always cleaned up, even on failure.
+#[allow(clippy::too_many_arguments)]
 pub async fn build(
     base_image: &str,
     output_name: &str,
@@ -27,6 +28,7 @@ pub async fn build(
     with_codex: bool,
     tart: &dyn TartRunner,
     ssh: &dyn SshClient,
+    config: &crate::config::Config,
     on_status: &dyn Fn(&str),
 ) -> Result<()> {
     // Guard: refuse to clobber an existing golden image unless --force
@@ -73,6 +75,42 @@ pub async fn build(
         return Err(e);
     }
 
+    // Start the credential proxy and inject HTTP_PROXY env vars into the builder VM.
+    // The proxy provides HTTP/HTTPS forwarding so apt-get and npm work even when the
+    // macOS Application Firewall blocks direct VM traffic. The install functions
+    // already `source ~/.profile` before running curl/apt-get/npm, so injecting the
+    // env vars here (before install) is sufficient.
+    //
+    // Skipped in unit tests — the proxy binary isn't usefully startable from MockTartRunner
+    // and tests verify the tart-side calls at the mock boundary, not the proxy boundary.
+    if !cfg!(test) {
+        on_status("Starting credential proxy...");
+        if let Err(e) = crate::proxy::ensure_proxy_running(
+            &config.credential_proxy_bind,
+            config.credential_proxy_port,
+        )
+        .await
+        {
+            cleanup(tart, BUILDER_VM, output_name, force).await;
+            return Err(e);
+        }
+
+        on_status("Injecting proxy env into builder VM...");
+        let proxy_url = format!(
+            "http://{}:{}",
+            config.credential_proxy_bind, config.credential_proxy_port
+        );
+        let profile = format!(
+            "export HTTP_PROXY='{proxy_url}'\nexport HTTPS_PROXY='{proxy_url}'\nexport http_proxy='{proxy_url}'\nexport https_proxy='{proxy_url}'\nexport NO_PROXY='localhost,127.0.0.1'\nexport no_proxy='localhost,127.0.0.1'\n"
+        );
+        if let Err(e) = crate::provision::inject_profile_line(tart, BUILDER_VM, &profile).await {
+            cleanup(tart, BUILDER_VM, output_name, force).await;
+            return Err(crate::TachikomaError::Vm(format!(
+                "Failed to inject proxy env into builder: {e}"
+            )));
+        }
+    }
+
     // Install Claude
     on_status("Installing Claude Code in builder VM...");
     if let Err(e) = crate::provision::install_claude(tart, BUILDER_VM).await {
@@ -83,12 +121,16 @@ pub async fn build(
     // Optionally install Codex too
     if with_codex {
         on_status("Installing Codex CLI in builder VM...");
-        // We pass a synthesized minimal Config with credential_proxy=false so
-        // install_codex does NOT write ~/.codex/config.toml — that config is
-        // per-VM (depends on proxy bind/port) and should be written at spawn
-        // time, not into the image.
-        let cfg = synthesize_image_build_config();
-        if let Err(e) = crate::provision::install_codex(tart, BUILDER_VM, &cfg).await {
+        // Override credential_proxy=false so install_codex does NOT write the per-VM
+        // ~/.codex/config.toml (which depends on the proxy bind/port and must be written
+        // at spawn time, not baked into the image). The Node + Codex binary install still
+        // happens normally.
+        let image_build_config = crate::config::Config {
+            credential_proxy: false,
+            ..config.clone()
+        };
+        if let Err(e) = crate::provision::install_codex(tart, BUILDER_VM, &image_build_config).await
+        {
             cleanup(tart, BUILDER_VM, output_name, force).await;
             return Err(e);
         }
@@ -139,24 +181,19 @@ async fn cleanup(tart: &dyn TartRunner, builder: &str, golden: &str, force: bool
     }
 }
 
-/// Minimal Config used during image build. We only need credential_proxy=false
-/// so install_codex skips writing the per-VM ~/.codex/config.toml.
-fn synthesize_image_build_config() -> crate::config::Config {
-    crate::config::Config::from_partial(crate::config::PartialConfig {
-        credential_proxy: Some(false),
-        ..Default::default()
-    })
-    .expect("default config should be valid")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, PartialConfig};
     use crate::ssh::MockSshClient;
-    use crate::tart::MockTartRunner;
     use crate::tart::types::{ExecOutput, TartVmInfo};
+    use crate::tart::MockTartRunner;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{Arc, Mutex};
+
+    fn test_config() -> Config {
+        Config::from_partial(PartialConfig::default()).unwrap()
+    }
 
     fn vm_info(name: &str) -> TartVmInfo {
         TartVmInfo {
@@ -203,6 +240,7 @@ mod tests {
             false,
             &tart,
             &ssh,
+            &test_config(),
             &|_| {},
         )
         .await;
@@ -223,6 +261,7 @@ mod tests {
             false,
             &tart,
             &ssh,
+            &test_config(),
             &|_| {},
         )
         .await;
@@ -275,6 +314,7 @@ mod tests {
             false,
             &tart,
             &ssh,
+            &test_config(),
             &|_| {},
         )
         .await;
@@ -315,6 +355,7 @@ mod tests {
             true,
             &tart,
             &ssh,
+            &test_config(),
             &|_| {},
         )
         .await;
