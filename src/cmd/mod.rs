@@ -12,5 +12,6 @@ pub mod proxy;
 pub mod prune;
 pub mod spawn;
 pub mod ssh_config;
+pub mod stats;
 pub mod status;
 pub mod suspend;

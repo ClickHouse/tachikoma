@@ -11,17 +11,20 @@ pub struct PruneResult {
 
 pub async fn run(
     days: u64,
+    hours: Option<u64>,
     dry_run: bool,
     tart: &dyn TartRunner,
     state_store: &dyn StateStore,
 ) -> Result<PruneResult> {
     let mut state = state_store.load().await?;
-    let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+    let now = Utc::now();
+    let days_cutoff = now - chrono::Duration::days(days as i64);
+    let hours_cutoff = hours.map(|h| now - chrono::Duration::hours(h as i64));
 
     let stale_names: Vec<String> = state
         .vms
         .iter()
-        .filter(|vm| vm.last_used < cutoff)
+        .filter(|vm| vm.last_used < days_cutoff || hours_cutoff.is_some_and(|c| vm.last_used < c))
         .map(|vm| vm.name.clone())
         .collect();
 
@@ -80,7 +83,7 @@ mod tests {
         store.expect_load().returning(move || Ok(state.clone()));
         store.expect_save().returning(|_| Ok(()));
 
-        let result = run(30, false, &tart, &store).await.unwrap();
+        let result = run(30, None, false, &tart, &store).await.unwrap();
         assert_eq!(result.pruned.len(), 1);
         assert_eq!(result.pruned[0], "old-vm");
         assert!(!result.dry_run);
@@ -96,7 +99,7 @@ mod tests {
         let mut store = MockStateStore::new();
         store.expect_load().returning(move || Ok(state.clone()));
 
-        let result = run(30, true, &tart, &store).await.unwrap();
+        let result = run(30, None, true, &tart, &store).await.unwrap();
         assert_eq!(result.pruned.len(), 1);
         assert!(result.dry_run);
     }
@@ -112,7 +115,30 @@ mod tests {
         store.expect_load().returning(move || Ok(state.clone()));
         store.expect_save().returning(|_| Ok(()));
 
-        let result = run(30, false, &tart, &store).await.unwrap();
+        let result = run(30, None, false, &tart, &store).await.unwrap();
         assert!(result.pruned.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_prune_hours_threshold() {
+        // Entry is 0 days old (won't be caught by days=30) but 48 hours old (caught by hours=24)
+        let mut entry = old_entry("recent-but-stale-by-hours", 0);
+        entry.last_used = Utc::now() - chrono::Duration::hours(48);
+
+        let mut state = State::new();
+        state.add_vm(entry);
+
+        let mut tart = MockTartRunner::new();
+        tart.expect_stop().returning(|_| Ok(()));
+        tart.expect_delete().returning(|_| Ok(()));
+
+        let mut store = MockStateStore::new();
+        store.expect_load().returning(move || Ok(state.clone()));
+        store.expect_save().returning(|_| Ok(()));
+
+        // days=30 won't catch it (0 days old), hours=24 will (48 hours old)
+        let result = run(30, Some(24), false, &tart, &store).await.unwrap();
+        assert_eq!(result.pruned, vec!["recent-but-stale-by-hours"]);
+        assert!(!result.dry_run);
     }
 }

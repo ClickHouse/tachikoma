@@ -39,6 +39,7 @@ fn command_needs_tart(cmd: &Option<Command>) -> bool {
             | Some(Command::Pr { .. })
             | Some(Command::Proxy { .. })
             | Some(Command::Logs { .. })
+            | Some(Command::Stats { .. })
     )
 }
 
@@ -215,8 +216,14 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
 
         Some(Command::Prune { days, dry_run }) => {
             let prune_days = days.unwrap_or(config.prune_after_days);
-            let result =
-                tachikoma::cmd::prune::run(prune_days, dry_run, &tart, &state_store).await?;
+            let result = tachikoma::cmd::prune::run(
+                prune_days,
+                config.auto_destroy_after_hours,
+                dry_run,
+                &tart,
+                &state_store,
+            )
+            .await?;
             if result.pruned.is_empty() {
                 print_success(mode, "No VMs to prune", None);
             } else {
@@ -312,6 +319,10 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
 
         Some(Command::Proxy { action }) => {
             tachikoma::cmd::proxy::run(action, &config).await?;
+        }
+
+        Some(Command::Stats { vm, days }) => {
+            tachikoma::cmd::stats::run(vm.as_deref(), days, &state_store, mode).await?;
         }
     }
 

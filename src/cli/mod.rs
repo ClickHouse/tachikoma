@@ -129,6 +129,15 @@ pub enum Command {
         /// Shell to generate completions for
         shell: clap_complete::Shell,
     },
+    /// Show per-VM and aggregate metrics
+    Stats {
+        /// Limit output to a specific VM
+        #[arg(long)]
+        vm: Option<String>,
+        /// Number of recent audit-log days to aggregate (default: 7)
+        #[arg(long, default_value = "7")]
+        days: u64,
+    },
     /// Start MCP server (stdio JSON-RPC)
     Mcp,
     /// Manage the credential proxy
