@@ -77,6 +77,14 @@ pub enum Command {
         /// VM name (defaults to current branch VM)
         name: Option<String>,
     },
+    /// Show the tart-run stderr log for a VM
+    Logs {
+        /// VM name (defaults to current branch VM)
+        name: Option<String>,
+        /// Follow the log (like `tail -f`)
+        #[arg(short, long)]
+        follow: bool,
+    },
     /// Print worktree path for shell cd
     Cd {
         /// VM name (defaults to current branch VM)
