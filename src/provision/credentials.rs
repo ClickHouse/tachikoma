@@ -185,9 +185,16 @@ fn try_proxy_env() -> Option<CredentialSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Serialize tests that mutate process-global env vars. Tokio's test runtime
+    /// parallelizes by default and would otherwise let one test clear an env var
+    /// while another is mid-resolve, causing flaky CI failures.
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     #[tokio::test]
     async fn test_waterfall_with_no_credentials() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         // Clear relevant env vars for this test
         unsafe {
             std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
@@ -217,6 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_waterfall_env_var_priority() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             std::env::set_var("CLAUDE_CODE_OAUTH_TOKEN", "test-oauth-token");
         }
@@ -237,6 +245,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_waterfall_api_key() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         }

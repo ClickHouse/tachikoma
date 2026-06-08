@@ -177,9 +177,7 @@ pub async fn ensure_proxy_running(bind: &str, port: u16) -> crate::Result<()> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(
-                "Credential proxy did not become reachable within 2 s at {bind}:{port}"
-            );
+            tracing::warn!("Credential proxy did not become reachable within 2 s at {bind}:{port}");
             // Non-fatal: the proxy may come up before the VM finishes provisioning.
             return Ok(());
         }
