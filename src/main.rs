@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::time::Instant;
+
 use clap::{CommandFactory, Parser};
 use indicatif::{ProgressBar, ProgressStyle};
 use tachikoma::cli::output::{OutputMode, print_error, print_success};
@@ -84,6 +87,7 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
         None => {
             let branch = cli.branch.as_deref();
             let spinner = make_spinner(mode);
+            let timed = TimedStatus::new(&spinner);
             let result = tachikoma::cmd::spawn::run(
                 branch,
                 &cwd,
@@ -93,10 +97,10 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
                 &state_store,
                 &config,
                 true, // interactive
-                &|msg: &str| spinner.set_message(msg.to_owned()),
+                &|msg: &str| timed.set(msg),
             )
             .await;
-            spinner.finish_and_clear();
+            timed.finish();
             let result = result?;
 
             match &result {
@@ -120,6 +124,7 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
             no_interactive,
         }) => {
             let spinner = make_spinner(mode);
+            let timed = TimedStatus::new(&spinner);
             let result = tachikoma::cmd::spawn::run(
                 branch.as_deref(),
                 &cwd,
@@ -129,10 +134,10 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
                 &state_store,
                 &config,
                 !no_interactive,
-                &|msg: &str| spinner.set_message(msg.to_owned()),
+                &|msg: &str| timed.set(msg),
             )
             .await;
-            spinner.finish_and_clear();
+            timed.finish();
             let result = result?;
             print_success(
                 mode,
@@ -254,6 +259,7 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
                     .unwrap_or(tachikoma::cmd::image::DEFAULT_GOLDEN_IMAGE);
                 let base = &config.base_image;
                 let spinner = make_spinner(mode);
+                let timed = TimedStatus::new(&spinner);
                 let result = tachikoma::cmd::image::build(
                     base,
                     output,
@@ -262,10 +268,10 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
                     &tart,
                     &ssh,
                     &config,
-                    &|msg: &str| spinner.set_message(msg.to_owned()),
+                    &|msg: &str| timed.set(msg),
                 )
                 .await;
-                spinner.finish_and_clear();
+                timed.finish();
                 result?;
                 print_success(mode, &format!("Built golden image '{output}'"), None);
             }
@@ -289,8 +295,8 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
             tachikoma::cmd::doctor::run(mode).await?;
         }
 
-        Some(Command::Config { edit }) => {
-            tachikoma::cmd::config::run(edit, &config_loader, repo_root, mode).await?;
+        Some(Command::Config { edit, schema }) => {
+            tachikoma::cmd::config::run(edit, schema, &config_loader, repo_root, mode).await?;
         }
 
         Some(Command::Ssh { action }) => match action {
@@ -341,6 +347,66 @@ fn make_spinner(mode: OutputMode) -> ProgressBar {
     );
     pb.enable_steady_tick(std::time::Duration::from_millis(80));
     pb
+}
+
+/// Wraps a spinner to print each completed step with its elapsed time above the
+/// active spinner line. Call `set(msg)` each time the status changes and
+/// `finish()` when the operation is complete.
+struct TimedStatus<'a> {
+    spinner: &'a ProgressBar,
+    prev: RefCell<Option<(String, Instant)>>,
+}
+
+impl<'a> TimedStatus<'a> {
+    fn new(spinner: &'a ProgressBar) -> Self {
+        Self {
+            spinner,
+            prev: RefCell::new(None),
+        }
+    }
+
+    /// Record a new status message. Prints the previous step's elapsed time as
+    /// a completed line above the spinner, then updates the spinner message.
+    fn set(&self, msg: &str) {
+        let mut prev = self.prev.borrow_mut();
+        if let Some((old_msg, started)) = prev.take() {
+            let elapsed = started.elapsed();
+            if !self.spinner.is_hidden() {
+                self.spinner
+                    .println(format!("✔ {} ({})", old_msg, fmt_elapsed(elapsed)));
+            }
+        }
+        self.spinner.set_message(msg.to_owned());
+        *prev = Some((msg.to_string(), Instant::now()));
+    }
+
+    /// Print the final step's elapsed time and clear the spinner.
+    fn finish(self) {
+        {
+            let mut prev = self.prev.borrow_mut();
+            if let Some((old_msg, started)) = prev.take() {
+                let elapsed = started.elapsed();
+                if !self.spinner.is_hidden() {
+                    self.spinner
+                        .println(format!("✔ {} ({})", old_msg, fmt_elapsed(elapsed)));
+                }
+            }
+        }
+        self.spinner.finish_and_clear();
+    }
+}
+
+fn fmt_elapsed(d: std::time::Duration) -> String {
+    let total_ms = d.as_millis();
+    if total_ms < 1_000 {
+        format!("{total_ms}ms")
+    } else if total_ms < 60_000 {
+        format!("{:.1}s", d.as_secs_f64())
+    } else {
+        let mins = d.as_secs() / 60;
+        let secs = d.as_secs() % 60;
+        format!("{mins}m {secs}s")
+    }
 }
 
 async fn resolve_repo(

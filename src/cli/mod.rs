@@ -117,6 +117,9 @@ pub enum Command {
         /// Open config in editor
         #[arg(long)]
         edit: bool,
+        /// Print JSON Schema for .tachikoma.toml (for editor autocomplete)
+        #[arg(long)]
+        schema: bool,
     },
     /// Manage SSH config entries
     Ssh {

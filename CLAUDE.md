@@ -127,6 +127,27 @@ The VM receives `OPENAI_BASE_URL=http://{proxy}/openai/v1` and `CODEX_API_KEY=ta
 | `credential_proxy_ttl_secs` | u64 | `300` | How long to cache resolved credentials before re-running the waterfall. |
 | `install_codex` | bool | `false` | Install Codex CLI in VM during provisioning |
 | `openai_api_key_command` | string | — | Shell command whose stdout is an OpenAI API key |
+| `auto_destroy_after_hours` | u64 | — | Auto-destroy VMs unused for this many hours (disabled by default) |
+
+### Editor Integration
+
+`tachikoma config --schema` outputs a JSON Schema for `.tachikoma.toml`. Point your editor at it for autocomplete and validation:
+
+```bash
+# Save schema once
+tachikoma config --schema > ~/.config/tachikoma/schema.json
+```
+
+VS Code with the Even Better TOML extension (`tamasfe.even-better-toml`):
+
+```jsonc
+// .vscode/settings.json
+{
+  "evenBetterToml.schema.associations": {
+    "**/.tachikoma*.toml": "file:///Users/you/.config/tachikoma/schema.json"
+  }
+}
+```
 
 ### Credential Waterfall (first match wins)
 

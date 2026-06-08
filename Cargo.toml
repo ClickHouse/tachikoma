@@ -30,6 +30,7 @@ hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
 hyper-tls = "0.6"
 http-body-util = "0.1"
 bytes = "1"
+schemars = "0.8"
 
 [dev-dependencies]
 tokio-test = "0.4"

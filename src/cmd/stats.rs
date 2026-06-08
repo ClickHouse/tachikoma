@@ -286,7 +286,7 @@ pub async fn run(
             } else {
                 // Route breakdown
                 let mut route_pairs = top_n(&proxy_stats.by_route, usize::MAX);
-                route_pairs.sort_by(|a, b| b.1.cmp(&a.1));
+                route_pairs.sort_by_key(|p| std::cmp::Reverse(p.1));
 
                 let route_headers = &["ROUTE", "COUNT", "%"];
                 let route_rows: Vec<Vec<String>> = route_pairs
