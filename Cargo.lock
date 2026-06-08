@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "tachikoma"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "assert_cmd",
  "async-trait",
