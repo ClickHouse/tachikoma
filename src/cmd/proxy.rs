@@ -40,6 +40,7 @@ pub async fn run(action: Option<ProxyAction>, config: &Config) -> crate::Result<
         Some(ProxyAction::Status) => {
             status_proxy(&config.credential_proxy_bind, config.credential_proxy_port).await
         }
+        Some(ProxyAction::Logs { follow, tail }) => logs_proxy(follow, tail).await,
     }
 }
 
@@ -191,4 +192,102 @@ async fn status_proxy(bind: &str, port: u16) -> crate::Result<()> {
         println!("Credential proxy is NOT running (nothing listening on {bind}:{port})");
     }
     Ok(())
+}
+
+async fn logs_proxy(follow: bool, tail: Option<usize>) -> crate::Result<()> {
+    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let path = crate::state::FileStateStore::default_path()
+        .join("logs")
+        .join(format!("proxy-audit-{date}.jsonl"));
+
+    if !path.exists() {
+        println!("No audit log for today yet.");
+        return Ok(());
+    }
+
+    if follow {
+        follow_audit_file(&path).await
+    } else if let Some(n) = tail {
+        let contents = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|e| crate::TachikomaError::Proxy(format!("Failed to read audit log: {e}")))?;
+        let lines: Vec<&str> = contents.lines().collect();
+        let start = lines.len().saturating_sub(n);
+        for line in &lines[start..] {
+            println!("{line}");
+        }
+        Ok(())
+    } else {
+        let contents = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|e| crate::TachikomaError::Proxy(format!("Failed to read audit log: {e}")))?;
+        print!("{contents}");
+        Ok(())
+    }
+}
+
+async fn follow_audit_file(path: &std::path::Path) -> crate::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader};
+
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| crate::TachikomaError::Proxy(format!("Failed to open audit log: {e}")))?;
+
+    // Print whatever is already in the file first
+    let metadata = file
+        .metadata()
+        .await
+        .map_err(|e| crate::TachikomaError::Proxy(format!("Failed to stat audit log: {e}")))?;
+    let initial_len = metadata.len();
+    let mut reader = BufReader::new(&mut file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) => break,
+            Ok(_) => print!("{line}"),
+            Err(e) => {
+                return Err(crate::TachikomaError::Proxy(format!(
+                    "Failed to read audit log: {e}"
+                )));
+            }
+        }
+    }
+
+    // Poll for new content, sleeping 100 ms between reads.
+    let mut current_pos = initial_len;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let metadata = file
+            .metadata()
+            .await
+            .map_err(|e| crate::TachikomaError::Proxy(format!("Failed to stat audit log: {e}")))?;
+        let new_len = metadata.len();
+        if new_len < current_pos {
+            // File was truncated/rotated; seek to beginning.
+            file.seek(std::io::SeekFrom::Start(0))
+                .await
+                .map_err(|e| crate::TachikomaError::Proxy(format!("Seek failed: {e}")))?;
+            current_pos = 0;
+        }
+        if new_len > current_pos {
+            file.seek(std::io::SeekFrom::Start(current_pos))
+                .await
+                .map_err(|e| crate::TachikomaError::Proxy(format!("Seek failed: {e}")))?;
+            let mut reader = BufReader::new(&mut file);
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => print!("{line}"),
+                    Err(e) => {
+                        return Err(crate::TachikomaError::Proxy(format!(
+                            "Failed to read audit log: {e}"
+                        )));
+                    }
+                }
+            }
+            current_pos = new_len;
+        }
+    }
 }

@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod credentials;
 pub mod openai_credentials;
 pub mod server;
@@ -9,6 +10,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 
+use audit::AuditLog;
 use credentials::CredentialCache;
 use openai_credentials::OpenAiCredentialCache;
 
@@ -45,6 +47,7 @@ pub async fn start_proxy(config: ProxyConfig) -> crate::Result<()> {
     ));
 
     let client = Arc::new(server::build_client());
+    let audit = AuditLog::spawn();
 
     let addr: SocketAddr = format!("{}:{}", config.bind, config.port)
         .parse()
@@ -77,13 +80,15 @@ pub async fn start_proxy(config: ProxyConfig) -> crate::Result<()> {
         let openai_cache = Arc::clone(&openai_cache);
         let client = Arc::clone(&client);
 
+        let audit = audit.clone();
         tokio::spawn(async move {
             let io = TokioIo::new(stream);
             let svc = service_fn(move |req| {
                 let cache = Arc::clone(&cache);
                 let openai_cache = Arc::clone(&openai_cache);
                 let client = Arc::clone(&client);
-                server::handle_request(req, cache, openai_cache, client)
+                let audit = audit.clone();
+                server::handle_request(req, cache, openai_cache, client, audit)
             });
 
             let conn = http1::Builder::new()
