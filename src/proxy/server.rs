@@ -319,30 +319,6 @@ async fn forward_anthropic(
         Ok(response) => {
             let status = response.status();
             tracing::debug!("Upstream response: {status}");
-            let (resp_parts, resp_body) = response.into_parts();
-            // Collect response body to count bytes, then box it back
-            let resp_bytes = match resp_body.collect().await {
-                Ok(collected) => collected.to_bytes(),
-                Err(e) => {
-                    tracing::error!("Failed to collect upstream response body: {e}");
-                    audit.emit(AuditEvent {
-                        timestamp: now_rfc3339(),
-                        method,
-                        route: "anthropic".to_string(),
-                        path,
-                        upstream_status: Some(status.as_u16()),
-                        duration_ms: timer.elapsed_ms(),
-                        bytes_in: Some(bytes_in),
-                        bytes_out: None,
-                        credential_source,
-                    });
-                    return Ok(error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "Failed to read upstream response",
-                    ));
-                }
-            };
-            let bytes_out = resp_bytes.len() as u64;
             audit.emit(AuditEvent {
                 timestamp: now_rfc3339(),
                 method,
@@ -351,13 +327,11 @@ async fn forward_anthropic(
                 upstream_status: Some(status.as_u16()),
                 duration_ms: timer.elapsed_ms(),
                 bytes_in: Some(bytes_in),
-                bytes_out: Some(bytes_out),
+                bytes_out: None,
                 credential_source,
             });
-            let boxed_body = Full::new(resp_bytes)
-                .map_err(|e: Infallible| match e {})
-                .boxed();
-            Ok(Response::from_parts(resp_parts, boxed_body))
+            let (resp_parts, resp_body) = response.into_parts();
+            Ok(Response::from_parts(resp_parts, resp_body.boxed()))
         }
         Err(e) => {
             tracing::error!("Upstream request to api.anthropic.com failed: {e}");
@@ -494,30 +468,6 @@ async fn forward_openai(
         Ok(response) => {
             let status = response.status();
             tracing::debug!("OpenAI upstream response: {status}");
-            let (resp_parts, resp_body) = response.into_parts();
-            // Collect response body to count bytes, then box it back
-            let resp_bytes = match resp_body.collect().await {
-                Ok(collected) => collected.to_bytes(),
-                Err(e) => {
-                    tracing::error!("Failed to collect OpenAI upstream response body: {e}");
-                    audit.emit(AuditEvent {
-                        timestamp: now_rfc3339(),
-                        method,
-                        route: "openai".to_string(),
-                        path,
-                        upstream_status: Some(status.as_u16()),
-                        duration_ms: timer.elapsed_ms(),
-                        bytes_in: Some(bytes_in),
-                        bytes_out: None,
-                        credential_source,
-                    });
-                    return Ok(error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "Failed to read upstream response",
-                    ));
-                }
-            };
-            let bytes_out = resp_bytes.len() as u64;
             audit.emit(AuditEvent {
                 timestamp: now_rfc3339(),
                 method,
@@ -526,13 +476,11 @@ async fn forward_openai(
                 upstream_status: Some(status.as_u16()),
                 duration_ms: timer.elapsed_ms(),
                 bytes_in: Some(bytes_in),
-                bytes_out: Some(bytes_out),
+                bytes_out: None,
                 credential_source,
             });
-            let boxed_body = Full::new(resp_bytes)
-                .map_err(|e: Infallible| match e {})
-                .boxed();
-            Ok(Response::from_parts(resp_parts, boxed_body))
+            let (resp_parts, resp_body) = response.into_parts();
+            Ok(Response::from_parts(resp_parts, resp_body.boxed()))
         }
         Err(e) => {
             tracing::error!("Upstream request to api.openai.com failed: {e}");
@@ -607,30 +555,6 @@ async fn forward_general(
     match client.request(upstream_req).await {
         Ok(response) => {
             let status = response.status();
-            let (resp_parts, resp_body) = response.into_parts();
-            // Collect response body to count bytes, then box it back
-            let resp_bytes = match resp_body.collect().await {
-                Ok(collected) => collected.to_bytes(),
-                Err(e) => {
-                    tracing::error!("Forward proxy: failed to collect response body: {e}");
-                    audit.emit(AuditEvent {
-                        timestamp: now_rfc3339(),
-                        method,
-                        route: "forward".to_string(),
-                        path,
-                        upstream_status: Some(status.as_u16()),
-                        duration_ms: timer.elapsed_ms(),
-                        bytes_in: Some(bytes_in),
-                        bytes_out: None,
-                        credential_source: None,
-                    });
-                    return Ok(error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "Failed to read upstream response",
-                    ));
-                }
-            };
-            let bytes_out = resp_bytes.len() as u64;
             audit.emit(AuditEvent {
                 timestamp: now_rfc3339(),
                 method,
@@ -639,13 +563,11 @@ async fn forward_general(
                 upstream_status: Some(status.as_u16()),
                 duration_ms: timer.elapsed_ms(),
                 bytes_in: Some(bytes_in),
-                bytes_out: Some(bytes_out),
+                bytes_out: None,
                 credential_source: None,
             });
-            let boxed_body = Full::new(resp_bytes)
-                .map_err(|e: Infallible| match e {})
-                .boxed();
-            Ok(Response::from_parts(resp_parts, boxed_body))
+            let (resp_parts, resp_body) = response.into_parts();
+            Ok(Response::from_parts(resp_parts, resp_body.boxed()))
         }
         Err(e) => {
             tracing::error!("Forward proxy: upstream request failed: {e}");
