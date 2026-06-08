@@ -38,6 +38,7 @@ fn command_needs_tart(cmd: &Option<Command>) -> bool {
             | Some(Command::Config { .. })
             | Some(Command::Pr { .. })
             | Some(Command::Proxy { .. })
+            | Some(Command::Logs { .. })
     )
 }
 
@@ -190,6 +191,11 @@ async fn run(cli: Cli, mode: OutputMode) -> tachikoma::Result<()> {
         Some(Command::Status { name }) => {
             let vm_name = resolve_vm_name(name, &git, &cwd).await?;
             tachikoma::cmd::status::run(&vm_name, &tart, &state_store, mode).await?;
+        }
+
+        Some(Command::Logs { name, follow }) => {
+            let vm_name = resolve_vm_name(name, &git, &cwd).await?;
+            tachikoma::cmd::logs::run(&vm_name, follow).await?;
         }
 
         Some(Command::Cd { name }) => {

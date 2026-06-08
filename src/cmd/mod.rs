@@ -6,6 +6,7 @@ pub mod exec;
 pub mod halt;
 pub mod image;
 pub mod list;
+pub mod logs;
 pub mod pr;
 pub mod proxy;
 pub mod prune;
